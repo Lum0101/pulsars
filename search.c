@@ -30,6 +30,16 @@ static int cmp_cand(const void *a, const void *b){
     return (x<y)-(x>y);
 }
 
+// -ln(p) : p = probability that pure noise gives a sum >= S over h harmonics
+// S ~ Gamma(h, 1) => p = exp(-S) * sum_{i<h} S^i / i!
+double neg_log_p(double S, int h){
+    double term = 1.0, sum = 1.0;
+    for (int i = 1; i < h; i++){
+        term *= S / i;
+        sum  += term;           // += : we add the terms of the series
+    }
+    return S - log(sum);
+}
     
 
 int main(void)
@@ -42,12 +52,13 @@ int main(void)
     char header[100];
     
     FILE    *magnitudes_file = NULL;
+    FILE    *cand_file       = NULL;     // candidates.csv (read by fold.c)
     
     float   *magnitudes = calloc(NB_K, sizeof(float));
     double  *pw         = calloc(NB_K, sizeof(double));      // Signal power
     double  *score      = calloc(NB_K, sizeof(double));
 
-    if (!magnitudes || !pw){
+    if (!magnitudes || !pw || !score){
         fprintf(stderr, "Error: out of memory\n");
         goto cleanup;
     }
@@ -119,12 +130,12 @@ int main(void)
         int kmin = (int)ceil(F_SEARCH_MIN * T_OBS);
         if (kmin < 1) kmin = 1;
         
-        // 1. Score candidates
+        // 1. Score candidates (-ln p, corrected for the number of trials)
         for (int k = kmin; k < kmax; k++){
             double S = 0.0;
             for (int j = 1 ; j <= h; j++)
                 S += pw[j*k];
-            score[k] = (S-h) / sqrt((double)h);
+            score[k] = neg_log_p(S, h) - log((double)(kmax - kmin));
         }
 
         // 2. Keep only N_CAND candidates
@@ -154,14 +165,23 @@ int main(void)
             if (abs(sel[j].k - all[i].k)  <= SEP) { dup = 1; break;}
         if (!dup) sel[n_sel++] = all[i];
     }
-    
-    for (int i = 0; i < N_FOLD; i++){
-        printf("h=%d, k=%d, score=%.2f\n", sel[i].h, sel[i].k, sel[i].score);
+
+    // Write candidates to CSV (read later by fold.c) -------------------------
+    cand_file = fopen("candidates.csv", "w");
+    if (!cand_file){
+        perror("candidates.csv");
+        goto cleanup;
+    }
+    fprintf(cand_file, "h,k,score\n");
+
+    for (int i = 0; i < n_sel; i++){
+        fprintf(cand_file, "%d,%d,%.4f\n", sel[i].h, sel[i].k, sel[i].score);
     }
     ret = 0;
 
 cleanup:
     if (magnitudes_file) fclose(magnitudes_file);
+    if (cand_file)       fclose(cand_file);
 
     free(magnitudes);
     free(pw);

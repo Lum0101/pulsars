@@ -62,6 +62,8 @@ generate
 dedispersion
 dft
 search
+fold
 
 # Csv files
 *.csv
+search
