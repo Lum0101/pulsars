@@ -407,10 +407,9 @@ With a higher noise level, the expected highest noise peaks rise to about $2.5\t
 - [x] Plot this signal-to-noise ratio as a function of `NOISE_AMPLITUDE` to find the detection limit.
 - [x] Add the power at the harmonics of the candidate frequency, or fold the profile at the detected period, to recover signal lost in the noise.
 - [x] Compute the signal-to-noise ratio of the fundamental peak from the data (peak height relative to the median or $\sigma_R$ of the surrounding bins) instead of relying on the analytical estimate above.
+- [X] Dedisperse the signal over a range of trial DM values and plot the signal-to-noise ratio as a function of DM. The maximum should occur near the true DM.
 
 ## 10. Future improvements
-
-- [ ] **Dispersion measure search:** dedisperse the signal over a range of trial DM values and plot the signal-to-noise ratio as a function of DM. The maximum should occur near the true DM.
 - [ ] **Real pulsar data:** apply the dedispersion algorithm to public filterbank data from an observed pulsar.
 
 ## 11. References
