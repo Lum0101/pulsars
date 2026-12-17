@@ -1,3 +1,6 @@
+#ifndef CONFIG_H
+#define CONFIG_H
+
 #include <math.h>
 
 // Simulation parameters
@@ -42,3 +45,29 @@
 // tells which N to use, so that N_UTIL stays a power of 2.
 _Static_assert(N_UTIL > 0 && (N_UTIL & (N_UTIL - 1)) == 0,
                "N_UTIL = N - MAX_DELAY must be a power of 2: set N = 2^m + MAX_DELAY");
+
+#ifndef PI
+#define PI 3.14159265358979323846
+#endif
+
+#define T_OBS     ((double)N_UTIL * DT)
+#define N_HALF    (N_UTIL / 2)        // remplace M
+#define N_FREQ    (N_HALF + 1)        // remplace NB_K
+
+#define N_FOLD    10                  // nombre de candidats gardés
+
+#define FILE_SIGNAL      "signal.csv"
+#define FILE_DEDISP      "dedispersed.csv"
+#define FILE_MAGNITUDES  "magnitudes.csv"
+#define FILE_CAND        "candidates.csv"
+
+// Dispersion shift of channel c for a given DM, in samples (truncated).
+// Single definition shared by generate.c, dedispersion.c and dm_scan.c.
+static inline int channel_shift(int c, double dm){
+    double f_c     = F_MIN + c * (F_MAX - F_MIN) / (N_CHANNEL - 1);
+    double delta_t = K_DM * dm * (1.0 / (f_c * f_c) - 1.0 / ((double)F_REF * F_REF));
+    return (int)(delta_t / DT);
+}
+
+
+#endif

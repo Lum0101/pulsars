@@ -2,7 +2,7 @@ import glob, math, re
 import numpy as np
 import matplotlib.pyplot as plt
 
-files = sorted(glob.glob("profile_k*_h*.csv"))
+files = sorted(glob.glob("profiles/profile_k*_h*.csv"))
 if not files:
     raise SystemExit("No profile_k*_h*.csv found (run ./fold first)")
 

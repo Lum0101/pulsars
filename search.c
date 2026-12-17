@@ -4,15 +4,12 @@
 #include <string.h>
 #include "config.h"
 
-#define M (N_UTIL / 2)
-#define NB_K (M + 1)
+
 #define N_STAGES 5
 #define N_CAND 8
 #define SEP 3 // two bins closer than SEP bins are the same one
 #define W  500
-#define N_FOLD 10
 #define F_SEARCH_MIN 1.0
-#define T_OBS ((double)N_UTIL * DT)
 
 // Struct for Candidates 
 typedef struct {int k; int h; double score; } Cand;
@@ -54,9 +51,9 @@ int main(void)
     FILE    *magnitudes_file = NULL;
     FILE    *cand_file       = NULL;     // candidates.csv (read by fold.c)
     
-    float   *magnitudes = calloc(NB_K, sizeof(float));
-    double  *pw         = calloc(NB_K, sizeof(double));      // Signal power
-    double  *score      = calloc(NB_K, sizeof(double));
+    float   *magnitudes = calloc(N_FREQ, sizeof(float));
+    double  *pw         = calloc(N_FREQ, sizeof(double));      // Signal power
+    double  *score      = calloc(N_FREQ, sizeof(double));
 
     if (!magnitudes || !pw || !score){
         fprintf(stderr, "Error: out of memory\n");
@@ -92,8 +89,8 @@ int main(void)
         goto cleanup;
     }
 
-    if (n_read < NB_K){
-        fprintf(stderr, "Warning: only %d/%d samples read, the rest is set to 0\n", n_read, NB_K);
+    if (n_read < N_FREQ){
+        fprintf(stderr, "Warning: only %d/%d samples read, the rest is set to 0\n", n_read, N_FREQ);
     }
 
 
@@ -103,8 +100,8 @@ int main(void)
     double tmp[W];
 
     int k = 0;
-    while (k<NB_K){
-        int len = (k + W <= NB_K) ? W : NB_K - k;
+    while (k<N_FREQ){
+        int len = (k + W <= N_FREQ) ? W : N_FREQ - k;
 
         memcpy(tmp, pw + k, len * sizeof(double));
         qsort(tmp, len, sizeof(double), cmp_double);
@@ -126,7 +123,7 @@ int main(void)
 
     for (int s = 0; s < N_STAGES; s ++){
         int h = STAGES[s];
-        int kmax = NB_K / h;                // so that k*h stays in range
+        int kmax = N_FREQ / h;                // so that k*h stays in range
         int kmin = (int)ceil(F_SEARCH_MIN * T_OBS);
         if (kmin < 1) kmin = 1;
         

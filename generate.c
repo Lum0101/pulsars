@@ -3,10 +3,8 @@
 #include <math.h>
 #include "config.h"
 
-#define PI 3.14159265358979323846
 
-int main(void)
-{
+int main(void){
     int ret = 1;
     FILE *f = NULL;
     
@@ -22,14 +20,7 @@ int main(void)
     }
 
     for (int i = 0; i < N_CHANNEL; i++) {
-        // Channel frequency
-        float f_c = F_MIN + i * (F_MAX - F_MIN) / (N_CHANNEL - 1);
-
-        // Dispersion delay relative to reference frequency
-        float delta_t = K_DM * DM *
-            (1.0f / (f_c * f_c) - 1.0f / (F_REF * F_REF));
-
-        int decay_index = (int)(delta_t / DT);
+        int decay_index = channel_shift(i, DM);
 
         // To generate pulses emitted before the observation, we start before 0
         int pre_margin = (int)ceilf((MAX_DELAY + FIRST_PULSE_POS) / (float)PERIOD_INDEX);
