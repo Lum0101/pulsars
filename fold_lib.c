@@ -106,3 +106,26 @@ void profile_snr(Profile *p){
     // 4. SNR
     p->snr = (p->sigma > 0.0) ?  S / (p->sigma * sqrt((double)W)) : 0.0;
 }
+
+
+// ------------------------------------------------------------------------- //
+
+
+// fold_lib.h
+// Sweeps P around T_OBS / k (k - 0.5 ... k + 0.5) and returns the P with the best SNR.
+double refine_period(const double *x, int n, int k, Profile *p){
+    double best_P = period_from_k(k), best_snr = -1e30;
+
+    for (int j = -10; j <= 10; j++){
+        double P_try = T_OBS / (k + j * 0.05);
+        fold(x, n, P_try, p);
+        profile_snr(p);
+        if (p->snr > best_snr){ best_snr = p->snr; best_P = P_try; }
+    }
+
+    // p must describe the BEST period, not the last one tried
+    fold(x, n, best_P, p);
+    profile_snr(p);
+
+    return best_P;
+}

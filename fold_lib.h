@@ -3,7 +3,7 @@
 
 #include "config.h"
 
-#define NBINS        128
+#define NBINS        32
 #define PULSE_HALF   (NBINS / 4)
 
 // Folded profile + measured quantities
@@ -21,5 +21,8 @@ static inline double period_from_k(int k) { return T_OBS / (double)k; }
 void fold(const double *x, int n, double P, Profile *p);
 void profile_snr(Profile *p);
 int  write_profile(const char *path, const Profile *p);
+// fold_lib.h
+// Sweeps P around T_OBS / k (k - 0.5 ... k + 0.5) and returns the P with the best SNR.
+double refine_period(const double *x, int n, int k, Profile *p);
 
 #endif

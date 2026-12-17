@@ -118,16 +118,14 @@ int main(void){
 
         printf("h=%d, k=%d, P=%.6f s, peak=%d, SNR=%.1f -> %s\n", cand[c].h, cand[c].k, P, p.peak, p.snr, name);
     }
+    
+    // Computes best snr and P at which the snr s best
+    double best_P = refine_period(x, n_samples, cand[0].k, &p);  
+    printf("best k = %d (refined: %.2f), best P = %.8f s, SNR = %.1f\n",
+       cand[0].k, T_OBS / best_P, best_P, p.snr);
 
-    double best_snr = -1e30, best_P = 0.0;
-
-    for (double dk = -0.5; dk <= 0.5; dk += 0.05){
-        double P_try = T_OBS / (cand[0].k + dk);
-        fold(x, n_samples, P_try, &p);
-        profile_snr(&p);
-        if (p.snr > best_snr){ best_snr = p.snr; best_P = P_try; }
-    }
-    printf("best P = %.8f s, SNR = %.1f\n", best_P, best_snr);
+    // p now holds the profile at best_P: save it
+    if (write_profile("profiles/profile_refined.csv", &p) != 0) goto cleanup;
 
     ret = 0;
 
