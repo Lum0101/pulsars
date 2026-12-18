@@ -1,111 +1,63 @@
+// Spectrum of FILE_DEDISP -> FILE_MAGNITUDES
+// Hann window + real-input FFT through ONE complex radix-2 FFT of size N/2
+// (N_UTIL and N_UTIL/2 are powers of 2: checked at compile time in config.h).
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include <complex.h>
 #include "config.h"
-
-
-// Real-input FFT through one complex radix-2 FFT of size N/2:
-// both N and N/2 have to be powers of 2. Checked at compile time:
-// no runtime error path, hence no way to leak memory because of it.
-_Static_assert(N_UTIL >= 4 && (N_UTIL & (N_UTIL - 1)) == 0,
-               "N_UTIL must be a power of 2, >= 4");
+#include "io_lib.h"
 
 int main(void)
 {
-    int ret = 1;                                                        // Return variable
-    FILE *f = NULL;                                                     // File variable for input signal
-    FILE *magnitudes_file = NULL;                                       // File variable for output magnitudes
+    int    ret = 1;
+    FILE  *f   = NULL;
 
-    float *dedispersed = calloc(N_UTIL, sizeof(float));                 // Input signal
-    float *magnitudes  = calloc(N_FREQ, sizeof(float));                   // Output magnitudes
+    double *series     = calloc(N_UTIL, sizeof(double));            // dedispersed signal
+    double *magnitudes = calloc(N_FREQ, sizeof(double));            // output spectrum |X[k]|
+    double *w          = calloc(N_UTIL, sizeof(double));            // Hann weights
+    double complex *x       = calloc(N_HALF, sizeof(double complex));   // packed signal, then spectrum (in place)
+    double complex *twiddle = calloc(N_HALF, sizeof(double complex));   // W_N^k = exp(-2 pi i k / N), k < N/2
 
-    double *w = calloc(N_UTIL, sizeof(double));                         // Hann weights
-    double complex *x = calloc(N_HALF, sizeof(double complex));              // Packed signal (even -> Re, odd -> Im), then spectrum (in place)
-    double complex *twiddle = malloc(N_HALF * sizeof(*twiddle));             // FFT twiddle factors W_N^k, k < N/2
-
-    // Other variables (declared here so that no goto jumps over a declaration)
-    char header[100];
-    int idx;
-    int n_read = 0;
-    int close_err;
-    float amplitude;
-    double hann_mean;
     double data_hann_product = 0.0;
     double hann_sum          = 0.0;
 
-    if (!dedispersed || !magnitudes || !w || !x || !twiddle) {
+    if (!series || !magnitudes || !w || !x || !twiddle){
         fprintf(stderr, "Error: out of memory\n");
         goto cleanup;
     }
 
-    // Load dedispersed.csv file
-    f = fopen("dedispersed.csv", "r");
-    if (!f) {
-        perror("dedispersed.csv");
-        goto cleanup;
+    if (read_series(FILE_DEDISP, series) != 0) goto cleanup;
+
+    // Hann window, and Hann-weighted mean of the signal. Subtracting THIS mean
+    // (not the plain one) makes sum(x') = 0, hence no residual 0 Hz component.
+    for (int n = 0; n < N_UTIL; n++){
+        w[n] = 0.5 * (1.0 - cos(2.0 * PI * n / (N_UTIL - 1)));
+        data_hann_product += series[n] * w[n];
+        hann_sum          += w[n];
     }
+    double hann_mean = data_hann_product / hann_sum;
 
-    // Fetch the header
-    if (!fgets(header, sizeof(header), f)) {
-        fprintf(stderr, "Error: dedispersed.csv is empty\n");
-        goto cleanup;
-    }
-
-    // Read the data
-    while (fscanf(f, "%d,%f", &idx, &amplitude) == 2) {
-        if (idx >= 0 && idx < N_UTIL) {
-            dedispersed[idx] = amplitude;
-            n_read++;
-        }
-    }
-
-    // Close the file
-    fclose(f);
-    f = NULL;
-
-    if (n_read == 0) {
-        fprintf(stderr, "Error: no valid sample found in dedispersed.csv\n");
-        goto cleanup;
-    }
-    if (n_read < N_UTIL)
-        fprintf(stderr, "Warning: only %d/%d samples read, the rest is set to 0\n",
-                n_read, N_UTIL);
-
-    // Compute the Hann weights (once and for all)
-    for (int n = 0; n < N_UTIL; n++)
-        w[n] = 0.5 * (1.0 - cos(2 * PI * n / (N_UTIL - 1)));
-
-    // Compute the Hann-weighted mean
-    for (int n = 0; n < N_UTIL; n++) {
-        data_hann_product += dedispersed[n] * w[n];
-        hann_sum += w[n];
-    }
-    hann_mean = data_hann_product / hann_sum;
-
-    // Windowed and Hann-mean-subtracted signal, packed directly: z[m] = x[2m] + i*x[2m+1]
-    for (int m = 0; m < N_HALF; m++) {
-        double re = (dedispersed[2 * m]     - hann_mean) * w[2 * m];
-        double im = (dedispersed[2 * m + 1] - hann_mean) * w[2 * m + 1];
+    // Windowed signal, packed directly: z[m] = x[2m] + i * x[2m+1]
+    for (int m = 0; m < N_HALF; m++){
+        double re = (series[2 * m]     - hann_mean) * w[2 * m];
+        double im = (series[2 * m + 1] - hann_mean) * w[2 * m + 1];
         x[m] = re + I * im;
     }
 
-    // FFT (size N_HALF = N/2) ------------------------------------------------------
+    // ---- FFT of size N_HALF -------------------------------------------------
 
-    // Twiddle factors: exp(-2*pi*i*k/N), k = 0 ... N/2 - 1
     for (int k = 0; k < N_HALF; k++)
         twiddle[k] = cexp(-2.0 * I * PI * (double)k / (double)N_UTIL);
 
-    // Bit-reversal
-    // Because of the successive divisions in pairs/odds, the samples end up
-    // in a different order. The new order is given by reversing the bits
-    // of the index.
-    for (int i = 1, j = 0; i < N_HALF; i++) {
+    // Bit-reversal: the successive even/odd splittings leave the samples in the
+    // order given by reversing the bits of their index.
+    for (int i = 1, j = 0; i < N_HALF; i++){
         int bit = N_HALF >> 1;
         for (; j & bit; bit >>= 1)
             j ^= bit;
         j ^= bit;
-        if (i < j) {
+        if (i < j){
             double complex t = x[i];
             x[i] = x[j];
             x[j] = t;
@@ -113,11 +65,11 @@ int main(void)
     }
 
     // Butterflies: len = 2, 4, 8, ..., N_HALF
-    for (int len = 2; len <= N_HALF; len <<= 1) {
+    for (int len = 2; len <= N_HALF; len <<= 1){
         int half   = len / 2;
-        int stride = N_UTIL / len;                                      // W_len^k = W_N^(k*N/len), k*stride < N/2: always inside the table
-        for (int i = 0; i < N_HALF; i += len) {
-            for (int k = 0; k < half; k++) {
+        int stride = N_UTIL / len;      // W_len^k = W_N^(k * N/len): k * stride < N/2, always in the table
+        for (int i = 0; i < N_HALF; i += len){
+            for (int k = 0; k < half; k++){
                 double complex u = x[i + k];
                 double complex v = x[i + k + half] * twiddle[k * stride];
                 x[i + k]        = u + v;
@@ -126,63 +78,47 @@ int main(void)
         }
     }
 
-    // Unpacking: spectrum of the real signal from Z = FFT_M(z) -----------------
-    // E[k] = (Z[k] + conj(Z[N_HALF-k])) / 2        (spectrum of even samples)
-    // O[k] = (Z[k] - conj(Z[N_HALF-k])) / (2i)     (spectrum of odd samples)
-    // X[k] = E[k] + W_N^k * O[k]
-    // and X[N_HALF-k] = conj(E[k] - W_N^k * O[k]), so |X[k]| and |X[N_HALF-k]| come
-    // from the same e and t: only k = 1 ... N_HALF/2 has to be visited.
+    // ---- Unpacking: spectrum of the real signal from Z = FFT(z) -------------
+    // E[k] = (Z[k] + conj(Z[N_HALF-k])) / 2       (spectrum of the even samples)
+    // O[k] = (Z[k] - conj(Z[N_HALF-k])) / (2i)    (spectrum of the odd samples)
+    // X[k] = E[k] + W_N^k O[k]  and  X[N_HALF-k] = conj(E[k] - W_N^k O[k]),
+    // so |X[k]| and |X[N_HALF-k]| share e and t: only k = 1 ... N_HALF/2 is visited.
 
     // k = 0 and k = N_HALF: purely real bins
-    magnitudes[0] = (float)fabs(creal(x[0]) + cimag(x[0]));
-    magnitudes[N_HALF] = (float)fabs(creal(x[0]) - cimag(x[0]));
+    magnitudes[0]      = fabs(creal(x[0]) + cimag(x[0]));
+    magnitudes[N_HALF] = fabs(creal(x[0]) - cimag(x[0]));
 
-    for (int k = 1; k <= N_HALF / 2; k++) {
+    for (int k = 1; k <= N_HALF / 2; k++){
         double complex zk = x[k];
         double complex zc = conj(x[N_HALF - k]);
         double complex e  = 0.5 * (zk + zc);
-        double complex t  = twiddle[k] * (-0.5 * I * (zk - zc));        // W_N^k * O[k], with 1/(2i) = -i/2
-        magnitudes[k]     = (float)cabs(e + t);
-        magnitudes[N_HALF - k] = (float)cabs(e - t);
+        double complex t  = twiddle[k] * (-0.5 * I * (zk - zc));    // W_N^k O[k], 1/(2i) = -i/2
+        magnitudes[k]          = cabs(e + t);
+        magnitudes[N_HALF - k] = cabs(e - t);
     }
 
-    // ------------------------------------------------------------------------
-
-    // Open the output file
-    magnitudes_file = fopen("magnitudes.csv", "w");
-    if (!magnitudes_file) {
-        perror("magnitudes.csv");
+    // ---- Output -------------------------------------------------------------
+    f = fopen(FILE_MAGNITUDES, "w");
+    if (!f){
+        perror(FILE_MAGNITUDES);
         goto cleanup;
     }
+    fprintf(f, "freq,magnitudes\n");
+    for (int k = 0; k < N_FREQ; k++)
+        fprintf(f, "%f,%f\n", (double)k / T_OBS, magnitudes[k]);
 
-    // Write the header
-    fprintf(magnitudes_file, "freq,magnitudes\n");
-
-    // Write the data
-    for (int k = 0; k < N_FREQ; k++) {
-        double freq = (double)k / ((double)N_UTIL * DT);
-        fprintf(magnitudes_file, "%f,%f\n", freq, magnitudes[k]);
-    }
-
-    // Close file (fclose also reports delayed write errors, e.g. disk full)
-    close_err = fclose(magnitudes_file);
-    magnitudes_file = NULL;
-    if (close_err != 0) {
-        perror("magnitudes.csv");
-        goto cleanup;
-    }
+    int rc = close_out(f, FILE_MAGNITUDES);
+    f = NULL;
+    if (rc != 0) goto cleanup;
 
     ret = 0;
 
 cleanup:
     if (f) fclose(f);
-    if (magnitudes_file) fclose(magnitudes_file);
-
-    free(dedispersed);
+    free(series);
     free(magnitudes);
     free(w);
     free(x);
     free(twiddle);
-
     return ret;
 }

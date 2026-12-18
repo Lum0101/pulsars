@@ -1,18 +1,17 @@
+// Periodicity search: FILE_MAGNITUDES -> FILE_CAND
+// Noise normalisation, harmonic summing, -ln(p) score, N_FOLD best candidates.
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
 #include "config.h"
+#include "io_lib.h"
 
-
-#define N_STAGES 5
-#define N_CAND 8
-#define SEP 3 // two bins closer than SEP bins are the same one
-#define W  500
-#define F_SEARCH_MIN 1.0
-
-// Struct for Candidates 
-typedef struct {int k; int h; double score; } Cand;
+#define N_STAGES      5             // harmonic counts tried: STAGES[]
+#define N_CAND        8             // candidates kept per stage
+#define SEP           3             // bins closer than SEP are the same peak
+#define NORM_BLOCK    500           // block size (bins) of the noise normalisation
+#define F_SEARCH_MIN  1.0           // lowest frequency searched (Hz)
 
 static const int STAGES[N_STAGES] = {1, 2, 4, 8, 16};
 
@@ -21,168 +20,152 @@ static int cmp_double(const void *a, const void *b){
     return (x > y) - (x < y);
 }
 
+// Best score first
 static int cmp_cand(const void *a, const void *b){
-    double x = ((const Cand *)a) -> score;
-    double y = ((const Cand *)b) -> score;
-    return (x<y)-(x>y);
+    double x = ((const Cand *)a)->score;
+    double y = ((const Cand *)b)->score;
+    return (x < y) - (x > y);
 }
 
-// -ln(p) : p = probability that pure noise gives a sum >= S over h harmonics
-// S ~ Gamma(h, 1) => p = exp(-S) * sum_{i<h} S^i / i!
-double neg_log_p(double S, int h){
+// -ln(p), p = probability that pure noise gives a sum >= S over h harmonics.
+// S ~ Gamma(h, 1)  =>  p = exp(-S) * sum_{i<h} S^i / i!
+static double neg_log_p(double S, int h){
     double term = 1.0, sum = 1.0;
     for (int i = 1; i < h; i++){
         term *= S / i;
-        sum  += term;           // += : we add the terms of the series
+        sum  += term;
     }
     return S - log(sum);
 }
-    
+
+// Reads FILE_MAGNITUDES-like "freq,magnitudes" and stores the POWER in pw[N_FREQ]
+static int read_power(const char *path, double *pw){
+    int    ret = -1;
+    int    n_read = 0;
+    double freq, magnitude;
+    char   header[100];
+    FILE  *f = fopen(path, "r");
+
+    if (!f){
+        perror(path);
+        return -1;
+    }
+    if (!fgets(header, sizeof(header), f)){
+        fprintf(stderr, "Error: %s is empty\n", path);
+        goto cleanup;
+    }
+    while (n_read < N_FREQ && fscanf(f, "%lf,%lf", &freq, &magnitude) == 2){
+        pw[n_read++] = magnitude * magnitude;
+    }
+    if (n_read == 0){
+        fprintf(stderr, "Error: no valid sample in %s\n", path);
+        goto cleanup;
+    }
+    if (n_read < N_FREQ)
+        fprintf(stderr, "Warning: only %d/%d samples read from %s, the rest is 0\n",
+                n_read, N_FREQ, path);
+    ret = 0;
+
+cleanup:
+    fclose(f);
+    return ret;
+}
 
 int main(void)
 {
-    int     ret = 1;
-    int     n_read = 0;
-    float   freq;
-    float   magnitude;
+    int    ret = 1;
+    FILE  *f   = NULL;
+    double *pw    = calloc(N_FREQ, sizeof(double));     // power spectrum, then normalised
+    double *score = calloc(N_FREQ, sizeof(double));     // score of each bin k, for the current stage
 
-    char header[100];
-    
-    FILE    *magnitudes_file = NULL;
-    FILE    *cand_file       = NULL;     // candidates.csv (read by fold.c)
-    
-    float   *magnitudes = calloc(N_FREQ, sizeof(float));
-    double  *pw         = calloc(N_FREQ, sizeof(double));      // Signal power
-    double  *score      = calloc(N_FREQ, sizeof(double));
+    Cand all[N_STAGES * N_CAND];
+    Cand sel[N_FOLD];
+    int  n_all = 0, n_sel = 0;
 
-    if (!magnitudes || !pw || !score){
+    if (!pw || !score){
         fprintf(stderr, "Error: out of memory\n");
         goto cleanup;
     }
-    
-    // Open magnitudes file
-    magnitudes_file = fopen("magnitudes.csv", "r");
-    if (!magnitudes_file){
-        perror("magnitudes.csv");
-        goto cleanup;
-    }
 
-    // Skip header
-    if (!fgets(header, sizeof(header), magnitudes_file)){
-        fprintf(stderr, "Error: magnitudes.csv is empty\n");
-        goto cleanup;
-    }
+    if (read_power(FILE_MAGNITUDES, pw) != 0) goto cleanup;
 
-    // Read the data
-    while (fscanf(magnitudes_file, "%f,%f", &freq, &magnitude) == 2){
-        magnitudes[n_read] = magnitude;
-        pw[n_read]         = magnitude * magnitude;
-        n_read++;
-    }
+    // ---- Noise normalisation ------------------------------------------------
+    // Per block of NORM_BLOCK bins: for exponential noise of mean m the median
+    // is m ln 2, so mean = median / ln 2. Dividing by it gives noise of mean 1
+    // (robust to the peaks, unlike the plain mean).
+    double tmp[NORM_BLOCK];
+    for (int start = 0; start < N_FREQ; start += NORM_BLOCK){
+        int len = (start + NORM_BLOCK <= N_FREQ) ? NORM_BLOCK : N_FREQ - start;
 
-    // Close the file
-    fclose(magnitudes_file);
-    magnitudes_file = NULL;
-
-    if (n_read == 0){
-        fprintf(stderr, "Error: no valid sample found in magnitudes.csv\n");
-        goto cleanup;
-    }
-
-    if (n_read < N_FREQ){
-        fprintf(stderr, "Warning: only %d/%d samples read, the rest is set to 0\n", n_read, N_FREQ);
-    }
-
-
-    // Noise normalisation ----------------------------------------------------
-    // Devides the magnitudes into blocs of 500 bins, computes the mean for 
-    // each bloc and devides each values in the bloc by the mean
-    double tmp[W];
-
-    int k = 0;
-    while (k<N_FREQ){
-        int len = (k + W <= N_FREQ) ? W : N_FREQ - k;
-
-        memcpy(tmp, pw + k, len * sizeof(double));
+        memcpy(tmp, pw + start, len * sizeof(double));
         qsort(tmp, len, sizeof(double), cmp_double);
-        double median = tmp[len / 2];
+        double mean = tmp[len / 2] / log(2.0);
 
-        double mean = median / log(2.0);
-        for (int i = k; i < k + len; i++){
+        for (int i = start; i < start + len; i++)
             pw[i] /= mean;
-        }
-
-        k += W;
     }
-    pw[0] = 0;
-    
-    // Harmonic summing -------------------------------------------------------
-    Cand all[N_STAGES * N_CAND];
-    Cand sel[N_FOLD];
-    int n_sel = 0; int n_all = 0;
+    pw[0] = 0.0;                    // DC bin carries no periodicity
 
-    for (int s = 0; s < N_STAGES; s ++){
-        int h = STAGES[s];
-        int kmax = N_FREQ / h;                // so that k*h stays in range
+    // ---- Harmonic summing ---------------------------------------------------
+    for (int s = 0; s < N_STAGES; s++){
+        int h    = STAGES[s];
+        int kmax = N_FREQ / h;                          // so that j * k < N_FREQ
         int kmin = (int)ceil(F_SEARCH_MIN * T_OBS);
         if (kmin < 1) kmin = 1;
-        
-        // 1. Score candidates (-ln p, corrected for the number of trials)
+
+        // 1. Score of each bin: -ln(p), corrected for the number of trials
         for (int k = kmin; k < kmax; k++){
             double S = 0.0;
-            for (int j = 1 ; j <= h; j++)
-                S += pw[j*k];
+            for (int j = 1; j <= h; j++)
+                S += pw[j * k];
             score[k] = neg_log_p(S, h) - log((double)(kmax - kmin));
         }
 
-        // 2. Keep only N_CAND candidates
+        // 2. Keep the N_CAND best peaks. A peak spreads over several bins
+        //    (Hann window): erase SEP bins on each side of each pick.
         for (int c = 0; c < N_CAND; c++){
             int best = kmin;
             for (int k = kmin; k < kmax; k++)
                 if (score[k] > score[best]) best = k;
 
-            all[n_all++] = (Cand){best, h, score[best]};
+            all[n_all++] = (Cand){ .h = h, .k = best, .score = score[best] };
 
-            // Erase best's peak and neighbours (bescause the magnitudes peaks
-            // are not only on one beam (Gaussian))
-            // Only SEP neighbours will be deleted on each side
-
-            for (int k = best-SEP; k <= best+SEP; k++)
-                if (k >= kmin && k < kmax) score[k] = -1e30;     // Extremely low value to avoid 0
+            for (int k = best - SEP; k <= best + SEP; k++)
+                if (k >= kmin && k < kmax) score[k] = -1e30;    // very low: never picked again
         }
     }
 
-    // 3. Sort candidates by score, best first
+    // ---- Final selection: best score first, no duplicates across stages -----
     qsort(all, n_all, sizeof(Cand), cmp_cand);
-    
-    // Remove duplicates
     for (int i = 0; i < n_all && n_sel < N_FOLD; i++){
         int dup = 0;
         for (int j = 0; j < n_sel; j++)
-            if (abs(sel[j].k - all[i].k)  <= SEP) { dup = 1; break;}
+            if (abs(sel[j].k - all[i].k) <= SEP){
+                dup = 1;
+                break;
+            }
         if (!dup) sel[n_sel++] = all[i];
     }
 
-    // Write candidates to CSV (read later by fold.c) -------------------------
-    cand_file = fopen("candidates.csv", "w");
-    if (!cand_file){
-        perror("candidates.csv");
+    // ---- Output (read by fold.c) --------------------------------------------
+    f = fopen(FILE_CAND, "w");
+    if (!f){
+        perror(FILE_CAND);
         goto cleanup;
     }
-    fprintf(cand_file, "h,k,score\n");
+    fprintf(f, "h,k,score\n");
+    for (int i = 0; i < n_sel; i++)
+        fprintf(f, "%d,%d,%.4f\n", sel[i].h, sel[i].k, sel[i].score);
 
-    for (int i = 0; i < n_sel; i++){
-        fprintf(cand_file, "%d,%d,%.4f\n", sel[i].h, sel[i].k, sel[i].score);
-    }
+    int rc = close_out(f, FILE_CAND);
+    f = NULL;
+    if (rc != 0) goto cleanup;
+
     ret = 0;
 
 cleanup:
-    if (magnitudes_file) fclose(magnitudes_file);
-    if (cand_file)       fclose(cand_file);
-
-    free(magnitudes);
+    if (f) fclose(f);
     free(pw);
     free(score);
-
     return ret;
 }

@@ -1,83 +1,75 @@
+// Simulates a dispersed multi-channel pulsar signal with Gaussian noise -> FILE_SIGNAL
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include "config.h"
+#include "dedisp_lib.h"
+#include "io_lib.h"
 
+// Standard normal sample (Box-Muller)
+static double gauss(void){
+    double u1 = (rand() + 1.0) / (RAND_MAX + 2.0);      // in ]0, 1[: log(u1) is finite
+    double u2 = (rand() + 1.0) / (RAND_MAX + 2.0);
+    return sqrt(-2.0 * log(u1)) * cos(2.0 * PI * u2);
+}
 
-int main(void){
-    int ret = 1;
-    FILE *f = NULL;
-    
-    // Initialize seed for random at every exec
-    srand(SEED);
-
-    float **signal = calloc(N_CHANNEL, sizeof(float *));
+int main(void)
+{
+    int    ret = 1;
+    FILE  *f   = NULL;
+    float **signal = alloc_signal();
     if (!signal) goto cleanup;
 
-    for (int i = 0; i < N_CHANNEL; i++) {
-        signal[i] = calloc(N, sizeof(float));
-        if (!signal[i]) goto cleanup;
-    }
+    srand(SEED);
 
-    for (int i = 0; i < N_CHANNEL; i++) {
-        int decay_index = channel_shift(i, DM);
+    // Pulses emitted before the observation can still arrive in it (dispersion),
+    // so the pulse train starts before sample 0.
+    const int pre_margin = (MAX_DELAY + FIRST_PULSE_POS + PERIOD_INDEX - 1) / PERIOD_INDEX;
 
-        // To generate pulses emitted before the observation, we start before 0
-        int pre_margin = (int)ceilf((MAX_DELAY + FIRST_PULSE_POS) / (float)PERIOD_INDEX);
+    // A Gaussian is negligible (~1.5e-8) beyond 6 sigma, far below the noise:
+    // each pulse is only evaluated on +-half samples.
+    const int half = (int)ceil(6.0 * PULSE_SIGMA);
 
-        for (int p = -pre_margin;
-             FIRST_PULSE_POS + p * PERIOD_INDEX < N;
-             p++) {
+    for (int c = 0; c < N_CHANNEL; c++){
+        int shift = channel_shift(c, DM);
 
-            int pulse_center = FIRST_PULSE_POS
-                             + decay_index
-                             + p * PERIOD_INDEX;
-            
-            // The Gaussian being non-null (at least almost) for only a few positions, we find these positions and only loop on them.
-            // We use 6 * sigma because for the default project value, the gaussian the equals 1.5e-8 which is far lower than the noise
-            int half = (int)ceilf(6.0f * PULSE_SIGMA);
-            int c_min = pulse_center - half;
-            int c_max = pulse_center + half;
-            if (c_min < 0) c_min = 0;
-            if (c_max > N) c_max = N-1;
+        // Pulse train, delayed by the dispersion of this channel
+        for (int p = -pre_margin; FIRST_PULSE_POS + p * PERIOD_INDEX < N; p++){
+            int center = FIRST_PULSE_POS + shift + p * PERIOD_INDEX;
+            int i_min  = center - half;
+            int i_max  = center + half;             // exclusive
+            if (i_min < 0) i_min = 0;
+            if (i_max > N) i_max = N;
 
-            for (int c = c_min; c < c_max; c++) {
-                float x = (c - pulse_center) / PULSE_SIGMA;
-                signal[i][c] += expf(-0.5f * x * x);
+            for (int i = i_min; i < i_max; i++){
+                double x = (i - center) / PULSE_SIGMA;
+                signal[c][i] += (float)exp(-0.5 * x * x);
             }
         }
 
-        for (int c = 0; c < N; c++){ 
-            // Add a gaussian noise
-            double u1 = (rand() + 1.0) / (RAND_MAX + 2.0);
-            double u2 = (rand() + 1.0) / (RAND_MAX + 2.0);
-            double gauss_noise = sqrt(-2.0 * log(u1)) * cos(2.0 * PI * u2);
-            signal[i][c] += NOISE_AMPLITUDE * gauss_noise;
-        }
+        // Gaussian noise
+        for (int i = 0; i < N; i++)
+            signal[c][i] += (float)(NOISE_AMPLITUDE * gauss());
     }
 
-    // Write the signal
-    f = fopen("signal.csv", "w");
-    if (!f) goto cleanup;
-
+    f = fopen(FILE_SIGNAL, "w");
+    if (!f){
+        perror(FILE_SIGNAL);
+        goto cleanup;
+    }
     fprintf(f, "channel,i,amplitude\n");
-
-    for (int c = 0; c < N_CHANNEL; c++) {
-        for (int i = 0; i < N; i++) {
+    for (int c = 0; c < N_CHANNEL; c++)
+        for (int i = 0; i < N; i++)
             fprintf(f, "%d,%d,%f\n", c, i, signal[c][i]);
-        }
-    }
+
+    int rc = close_out(f, FILE_SIGNAL);
+    f = NULL;
+    if (rc != 0) goto cleanup;
 
     ret = 0;
 
 cleanup:
     if (f) fclose(f);
-
-    if (signal) {
-        for (int i = 0; i < N_CHANNEL; i++)
-            free(signal[i]);
-        free(signal);
-    }
-
+    free_signal(signal);
     return ret;
 }
